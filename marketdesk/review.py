@@ -35,6 +35,8 @@ def grant(db, who, now, data):
     materials.check_version(row, data["version"])
     kind = category(data["category"])
     reviewer = reviewer_role(db, row, identifier(data["reviewer"], "核验人"), now, kind)
+    from . import conflicts
+    conflicts.require_clear(db, row["code"], kind, reviewer["code"])
     item = materials.current(db, row["code"], kind)
     if item is None:
         stale("missing_material", "请先提交对应材料摘要")
@@ -123,6 +125,8 @@ def decide(db, who, now, data):
     fields(data, ("permission", "digest", "result", "reason"))
     item = read_permission(db, data["permission"])
     row = live(db, who, now, item)
+    from . import conflicts
+    conflicts.require_clear(db, row["code"], item["category"], who.code)
     identity.require_fresh(db, who, now)
     if item["state"] != "viewed":
         stale("disclosure_required", "核验人需先查看授权范围")

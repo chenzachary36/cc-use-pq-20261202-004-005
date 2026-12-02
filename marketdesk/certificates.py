@@ -17,9 +17,15 @@ def signature(key, payload):
 def current_checks(db, row):
     findings = []
     for entry in materials.progress(db, row):
+        if entry["status"] == "conflicting":
+            stale("conflict_review_required", "存在待核清的回避线索，不能进入新的签章")
         if entry["status"] != "verified":
             stale("material_unverified", "当前必需材料尚未通过核验")
         record = materials.latest_finding(db, row["code"], entry["category"], entry["revision"])
+        if db.execute(
+            "SELECT 1 FROM finding_reviews WHERE finding=? AND state='pending' LIMIT 1", (record["seq"],)
+        ).fetchone():
+            stale("conflict_review_required", "对应结论仍有待复核事项，不能进入新的签章")
         findings.append({"category": entry["category"], "revision": entry["revision"], "finding": record["seq"]})
     return findings
 
@@ -32,6 +38,9 @@ def release(db, who, now, data, key):
     identity.require_fresh(db, who, now)
     materials.accepting(row)
     materials.check_version(row, data["version"])
+    from .conflicts import open_certificate_checks
+    if open_certificate_checks(db, row["code"]):
+        stale("certificate_check_required", "办件方尚未核对受回避线索影响的已出签章")
     evidence = current_checks(db, row)
     code = identifier(data["certificate"], "凭据编号")
     if db.execute("SELECT 1 FROM certificates WHERE code=?", (code,)).fetchone():
@@ -55,10 +64,11 @@ def release(db, who, now, data, key):
 
 
 def allowed(who, row):
-    return (
-        who.role == "resident" and who.code == row["owner"]
-        or who.role in {"coordinator", "auditor"} and who.office == row["office"]
-    )
+    if who.role == "resident" and who.code == row["owner"]:
+        return True
+    if who.role in {"coordinator", "auditor"} and who.office == row["office"]:
+        return True
+    return False
 
 
 def certificate(db, code):

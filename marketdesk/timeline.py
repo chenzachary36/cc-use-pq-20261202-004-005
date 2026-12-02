@@ -10,7 +10,12 @@ MATERIAL_EVENTS = {
     "material_attached", "permission_granted", "permission_ended",
     "material_disclosed", "finding_entered", "review_returned",
 }
-EVENTS = MATERIAL_EVENTS | {"consultation_claimed", "case_closed", "case_reopened", "certificate_issued"}
+CONFLICT_EVENTS = {
+    "conflict_declared", "conflict_reviewed", "conflict_resolved", "conflict_disagreed",
+    "replacement_assigned", "certificate_check_acknowledged",
+}
+EVENTS = MATERIAL_EVENTS | CONFLICT_EVENTS | {"consultation_claimed", "case_closed", "case_reopened",
+                                              "certificate_issued"}
 
 
 def query_policy(db, who, row):
@@ -31,7 +36,16 @@ def query_policy(db, who, row):
 def visible_details(who, details):
     if who.role == "coordinator":
         return {field: details[field] for field in
-                ("category", "revision", "cycle", "previous_cycle", "covered", "result", "expires")
+                ("category", "revision", "cycle", "previous_cycle", "covered", "result", "expires", "decision")
+                if field in details}
+    if who.role == "auditor":
+        return {field: details[field] for field in
+                ("category", "revision", "cycle", "previous_cycle", "covered", "result", "expires",
+                 "decision", "conflict")
+                if field in details}
+    if who.role in ROLE_CATEGORY:
+        return {field: details[field] for field in
+                ("category", "revision", "result", "expires", "decision")
                 if field in details}
     return details
 

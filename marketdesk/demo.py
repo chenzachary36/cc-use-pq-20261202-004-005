@@ -28,6 +28,8 @@ def fixture():
         ("desk-auditor", "demo-stall", "auditor"),
         ("house-reviewer", "demo-registry", "registrar"),
         ("drawing-reviewer", "demo-drawing", "design_reader"),
+        ("backup-drawing", "demo-drawing", "design_reader"),
+        ("drawing-auditor", "demo-drawing", "auditor"),
         ("safety-reviewer", "demo-safety", "safety_reader"),
         ("site-reviewer", "demo-survey", "surveyor"),
         ("resident-alpha", None, "resident"),
@@ -108,6 +110,52 @@ def run_workflow(desk, clients, now):
             "visible_audit_entries": len(audits["items"])}
 
 
+def run_conflict(desk, clients, now, cid):
+    """签章后才发现回避：保留已出文件，只登记待核对项并暂停原结论。"""
+    owner, coordinator = clients["resident-alpha"], clients["desk-coordinator"]
+    owner.call("reopen-case", "review-again", {
+        "case": cid, "version": owner.call("view-case", "read-before-review", {"case": cid})["version"],
+    })
+    clue = owner.call("declare-conflict", "declare-recusal", {
+        "case": cid, "category": "drawing", "reason": "close_relationship",
+    })
+    ensure(clue["signing_order"] == "signed_before_review", "签章交会顺序识别有误")
+    ensure(clue["certificates_marked"], "已出签章未进入核对清单")
+    try:
+        coordinator.call("issue-certificate", "sign-blocked", {
+            "case": cid, "version": owner.call("view-case", "read-locked", {"case": cid})["version"],
+            "certificate": "blocked-document",
+        })
+    except Refusal as err:
+        ensure(err.code == "certificate_check_required", "待复核签章未被拦截")
+    else:
+        raise RuntimeError("待复核签章进入了新签章")
+    coordinator.call("review-conflict", "coordinator-recusal", {
+        "conflict": clue["conflict"], "decision": "confirmed", "reason": "close_relationship",
+    })
+    settled = clients["drawing-auditor"].call("review-conflict", "auditor-recusal", {
+        "conflict": clue["conflict"], "decision": "confirmed", "reason": "close_relationship",
+    })
+    ensure(settled["state"] == "confirmed" and settled["replacement_required"], "双人核对未形成一致决定")
+    case_row = owner.call("view-case", "read-reassign", {"case": cid})
+    assigned = owner.call("reassign-review", "assign-replacement", {
+        "conflict": clue["conflict"], "version": case_row["version"], "reviewer": "backup-drawing",
+        "permission": "permit-replacement", "expires": now + 960,
+    })
+    clients["backup-drawing"].call("open-review", "open-replacement", {"permission": assigned["permission"]})
+    clients["backup-drawing"].call("enter-finding", "confirm-replacement", {
+        "permission": assigned["permission"], "digest": material_hash("更新图样"),
+        "result": "verified", "reason": "source_confirmed",
+    })
+    checks = owner.call("list-certificate-reviews", "list-unchecked", {"state": "needs_check"})["items"]
+    for item in checks:
+        owner.call("acknowledge-certificate-review", f"check-{item['seq']}",
+                   {"review": item["seq"], "affected": True})
+    return {"conflict": clue["conflict"], "replacement": assigned["permission"],
+            "checks": checks,
+            "after_check": owner.call("list-certificate-reviews", "list-checked", {})["items"]}
+
+
 def run():
     with TemporaryDirectory(prefix="marketdesk-demo-") as path:
         database = Store(Path(path) / "demo.sqlite3")
@@ -128,7 +176,11 @@ def run():
                     client = Client(server.server_port, response["session"])
                     client.post("/v1/recheck", {"password": person["password"]})
                     clients[person["code"]] = client
-                return run_workflow(service, clients, fixed)
+                result = run_workflow(service, clients, fixed)
+                conflict = run_conflict(service, clients, fixed, result["case"])
+                final = service.inspect()
+                ensure(final["ok"], "回避处理后的审计链核对失败")
+                return result | {"conflict": conflict, "integrity_after_conflict": final}
             finally:
                 server.shutdown()
                 thread.join(timeout=3)

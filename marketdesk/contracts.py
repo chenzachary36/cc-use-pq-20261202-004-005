@@ -21,6 +21,10 @@ ROLE_CATEGORY = {
     "registrar": "household", "surveyor": "site", "design_reader": "drawing",
     "safety_reader": "safety",
 }
+CONFLICT_REASONS = frozenset({
+    "close_relationship", "financial_interest", "prior_involvement", "other_regulated",
+})
+CONFLICT_STATES = frozenset({"open", "confirmed", "declined", "disputed"})
 STAFF_ROLES = frozenset({"stall", "coordinator", "auditor", *ROLE_CATEGORY})
 
 

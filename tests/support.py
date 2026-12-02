@@ -42,12 +42,10 @@ class Scenario(unittest.TestCase):
         members = [
             ("resident-beta", "resident", None),
             ("second-clerk", "stall", "demo-stall"),
-            ("backup-drawing", "design_reader", "demo-drawing"),
             ("neighbor-drawing", "design_reader", "neighbor-stall"),
             ("neighbor-audit", "auditor", "neighbor-stall"),
             ("neighbor-coordinator", "coordinator", "neighbor-stall"),
             ("neighbor-clerk", "stall", "neighbor-stall"),
-            ("drawing-auditor", "auditor", "demo-drawing"),
         ]
         for code, role, unit in members:
             people["people"].append({"code": code, "name": "合成经办人与居民", "role": role,

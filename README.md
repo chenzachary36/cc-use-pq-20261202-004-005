@@ -15,7 +15,7 @@ python3 -m marketdesk create-key
 python3 -m marketdesk serve
 ```
 
-演示使用合成登记，通过真实回环接口完成匿名认领、三类核验、签章、图纸补正和第二轮签章，并核对旧凭据。临时数据会随演示结束清理。服务默认只监听 `127.0.0.1:8071`。用 `--db` 与 `--key` 分别指定数据库和签章文件。服务信任本机管理员、系统时钟和独占文件，生产部署的实名审核和纸质原件核验由已获授权的现场流程承担。
+演示使用合成登记，通过真实回环接口完成匿名认领、三类核验、签章、图纸补正和第二轮签章，并核对旧凭据；随后登记一项签章后发现回避线索的合成记录，核对待复核签章项、双人确认和重新指定核验人。临时数据会随演示结束清理。服务默认只监听 `127.0.0.1:8071`。用 `--db` 与 `--key` 分别指定数据库和签章文件。服务信任本机管理员、系统时钟和独占文件，生产部署的实名审核和纸质原件核验由已获授权的现场流程承担。
 
 管理员用 `import-registry` 导入权限为 `0600` 的 UTF-8 JSON。对象可含 `offices` 和 `people` 两组数组，每组至多 80 项。任何登记错误会使整份导入回滚。
 
@@ -45,6 +45,16 @@ python3 -m marketdesk serve
 
 居民替换一项材料后，只终止该项旧版本的待用权限。其他类别已有结论保持有效。形成签章后需先开始一轮补正，之前签过的凭据保留原内容并显示历史状态。协调员不能读取摘要，审计可以按本机构参与过的事实查看事件或核对签章片段。
 
+## 按办件范围的回避与复核
+
+居民或原核验人可对一项具体授权登记回避线索。登记只用受控原因 `close_relationship`、`financial_interest`、`prior_involvement`、`other_regulated`，不收集关系细节。同一材料有多名核验人时，居民须用 `permission` 指明具体授权。
+
+线索只作用于该申请中的该材料与该核验人：结束其待用或已查看的读取授权，把已提交的对应结论标为待复核，其他申请和材料不受影响。未核清前，该核验人不能取得这项材料的新授权或提交结论，该申请也不能进入新签章。
+
+本机构协调员与原核验人所属机构的一名独立审计员各提一次意见。意见一致才生效；不一致转为 `disputed`，需重新核对。确认需回避时，居民用 `reassign-review` 为当前材料版本指定另一名合格核验人，旧结论作为历史保留。确认无需回避时，原结论恢复可用，但已经结束的读取授权不会复活。
+
+若线索到达时签章已完成，系统把已出具文件登记为待核对项（`list-certificate-reviews`），不重写文件内容，由居民核对当时内容并确认；若签章尚未完成，则直接拒绝新的签章。原核验人只能看到与自己相关的线索，协调员看到本机构办件的线索，审计员看到本机构核验人涉及的线索；其他核验人不会取得关系细节或该居民无关的材料。
+
 ## 接口约定
 
 本机回环 API 接收 UTF-8 JSON。POST `/v1/session` 提交 `code` 和 `password`，后续在 Bearer 请求头中带会话凭据。POST `/v1/recheck` 接收 `password`，POST `/v1/change-password` 接收 `previous` 和 `new`。所有日常办理统一 POST `/v1/call`，顶层含 `action`、`request` 和 `body`。成功在 `data` 中返回，失败在 `error` 中返回稳定代码和值。已生效的写入可由同一身份使用原请求编号及原内容取得原结果。授权打开等敏感读取会重新验证当前权限，历史成功结果不重新授予敏感读取权。所有时间为 UTC Unix 秒，期限采用左闭右开区间。
@@ -61,6 +71,11 @@ python3 -m marketdesk serve
 | `revoke-review`、`open-review` | `permission` |
 | `return-review` | `permission`、`reason`，原因可选 `temporary_absence`、`conflict_declared`、`incorrect_routing` |
 | `enter-finding` | `permission`、`digest`、`result`、`reason` |
+| `declare-conflict` | `case`、`category`、`reason`，可选 `permission` 指明具体授权 |
+| `review-conflict` | `conflict`、`decision`、`reason` |
+| `reassign-review` | `conflict`、`version`、`reviewer`、`permission`、`expires` |
+| `list-conflicts`、`list-certificate-reviews` | 可选 `after`、`limit`，前者另支持 `state`，后者另支持 `state` |
+| `view-conflict`、`acknowledge-certificate-review` | `conflict`；`review` |
 | `close-case`、`reopen-case` | `case`、`version` |
 | `issue-certificate` | `case`、`version`、`certificate` |
 | `view-certificate` | `certificate` |
@@ -72,8 +87,8 @@ python3 -m marketdesk serve
 | `staff-list`、`view-audit`、`export-audit` | 名册使用 `office`，审计使用分页字段，导出使用 `start`、`end` 及可选 `case` |
 | `whoami`、`signout`、`sessions`、`retire-session` | 会话列表允许 `limit`，停用另一会话使用 `session` |
 
-核验通过用 `verified` 和 `source_confirmed`，需补正用 `needs_correction` 并附 `document_unreadable`、`identifier_disagrees` 或 `signature_absent`。等待清单对本机构的待办理申请按游标查询，可选 `status` 和 `overdue`。它不包含居民的材料摘要。`reviews-due` 只返回本人有权处理且即将到期的授权。
+核验通过用 `verified` 和 `source_confirmed`，需补正用 `needs_correction` 并附 `document_unreadable`、`identifier_disagrees` 或 `signature_absent`。回避线索状态为 `open`、`confirmed`、`declined`、`disputed`，签章复核项状态为 `needs_check`、`checked`。等待清单对本机构的待办理申请按游标查询，可选 `status` 和 `overdue`，其中 `conflicting` 表示存在待核清的回避线索。它不包含居民的材料摘要。`reviews-due` 只返回本人有权处理且即将到期的授权。
 
 ## 离线复核
 
-`inspect` 校验审计链、材料序列、授权事实和签过的凭据引用。`archive` 将活动数据复制到一个新的独占 SQLite 文件，校验通过才公开副本路径。`inspect-archive` 用原签章配置复核副本，不把副本当活动服务。审计导出受本机构权限和所选开始、结束时间限制，最长 31 天，每份最多 180 项，可用 `verify-export` 对照仍持有的审计记录。签章密钥只由登记方保管。
+`inspect` 校验审计链、材料序列、授权事实、回避线索和签过的凭据引用。`archive` 将活动数据复制到一个新的独占 SQLite 文件，校验通过才公开副本路径。`inspect-archive` 用原签章配置复核副本，不把副本当活动服务。审计导出受本机构权限和所选开始、结束时间限制，最长 31 天，每份最多 180 项，可用 `verify-export` 对照仍持有的审计记录。签章密钥只由登记方保管。

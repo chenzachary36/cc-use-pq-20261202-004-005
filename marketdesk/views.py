@@ -51,14 +51,18 @@ def permission_index(db, who, now, data):
     fields(data, optional=("after", "limit", "case"))
     after = identifier(data["after"], "游标") if "after" in data else ""
     limit = integer(data.get("limit", 40), "页长", low=1, high=100)
-    column = "owner" if who.role == "resident" else "reviewer"
-    args = [who.code, after]
+    if who.role == "resident":
+        predicate, args = "owner=?", [who.code, after]
+    elif who.role in {"coordinator", "auditor"}:
+        predicate, args = "case_id IN (SELECT code FROM cases WHERE office=?)", [who.office, after]
+    else:
+        predicate, args = "reviewer=?", [who.code, after]
     extra = ""
     if "case" in data:
         extra = "AND case_id=?"
         args.append(identifier(data["case"], "申请编号"))
     rows = db.execute(
-        f"""SELECT * FROM permissions WHERE {column}=? AND code>? {extra}
+        f"""SELECT * FROM permissions WHERE {predicate} AND code>? {extra}
             ORDER BY code LIMIT ?""",
         (*args, limit + 1),
     ).fetchall()
@@ -91,5 +95,12 @@ def findings(db, who, now, data):
             del entry["reason"]
         current = materials.current(db, row["code"], item["category"])
         entry["current_material"] = current is not None and item["material_revision"] == current["revision"]
+        review = db.execute(
+            """SELECT state FROM finding_reviews WHERE finding=?
+               ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'superseded' THEN 1 ELSE 2 END, updated DESC
+               LIMIT 1""",
+            (item["seq"],),
+        ).fetchone()
+        entry["review"] = review["state"] if review else None
         entries.append(entry)
     return {"items": entries, "next_after": entries[-1]["seq"] if len(result) > limit else None}

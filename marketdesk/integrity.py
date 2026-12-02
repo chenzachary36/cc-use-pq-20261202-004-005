@@ -48,6 +48,52 @@ def scan_cases(db, key):
                 yield "case_certificate", row["code"]
 
 
+def scan_conflicts(db):
+    for row in db.execute("SELECT * FROM conflicts ORDER BY code"):
+        by_code = {item["code"]: item for item in db.execute(
+            "SELECT code,office FROM people WHERE code IN (?,?)", (row["reviewer"], row["reporter"]),
+        )}
+        case_row = db.execute("SELECT * FROM cases WHERE code=?", (row["case_id"],)).fetchone()
+        if case_row is None or row["category"] not in CHECKLISTS[case_row["topic"]]:
+            yield "conflict_scope", row["code"]
+        if row["reporter"] not in by_code or row["reviewer"] not in by_code:
+            yield "conflict_participant", row["code"]
+        votes = db.execute(
+            "SELECT role,decision FROM conflict_votes WHERE conflict=? ORDER BY role", (row["code"],)
+        ).fetchall()
+        if len(votes) > 2 or len({vote["role"] for vote in votes}) != len(votes):
+            yield "conflict_votes", row["code"]
+        if row["state"] in {"confirmed", "declined"}:
+            if row["resolved"] is None or len(votes) != 2 or len({vote["decision"] for vote in votes}) != 1:
+                yield "conflict_decision", row["code"]
+            elif votes[0]["decision"] != row["decision"]:
+                yield "conflict_decision", row["code"]
+        if row["state"] == "open" and row["resolved"] is not None:
+            yield "conflict_open_resolved", row["code"]
+        if row["state"] == "declined" and db.execute(
+            "SELECT 1 FROM finding_reviews WHERE conflict=? AND state='pending'", (row["code"],)
+        ).fetchone():
+            yield "conflict_cleared_findings", row["code"]
+        if row["replacement"]:
+            if not db.execute(
+                """SELECT 1 FROM permissions p WHERE p.code=? AND p.case_id=? AND p.category=?
+                   AND p.reviewer<>? AND p.state IN ('issued','viewed','used')""",
+                (row["replacement"], row["case_id"], row["category"], row["reviewer"]),
+            ).fetchone():
+                yield "conflict_replacement", row["code"]
+    for item in db.execute("SELECT * FROM finding_reviews ORDER BY finding,conflict"):
+        finding = db.execute("SELECT * FROM findings WHERE seq=?", (item["finding"],)).fetchone()
+        conflict = db.execute("SELECT * FROM conflicts WHERE code=?", (item["conflict"],)).fetchone()
+        if (finding is None or conflict is None or finding["case_id"] != conflict["case_id"]
+                or finding["category"] != conflict["category"] or finding["reviewer"] != conflict["reviewer"]):
+            yield "finding_review_scope", str(item["finding"])
+    for item in db.execute("SELECT * FROM certificate_reviews ORDER BY seq"):
+        cert = db.execute("SELECT * FROM certificates WHERE code=?", (item["certificate"],)).fetchone()
+        conflict = db.execute("SELECT * FROM conflicts WHERE code=?", (item["conflict"],)).fetchone()
+        if cert is None or conflict is None or cert["case_id"] != conflict["case_id"]:
+            yield "certificate_review_scope", str(item["seq"])
+
+
 def scan_certificates(db, key):
     for row in db.execute("SELECT * FROM certificates ORDER BY seq"):
         try:
@@ -85,7 +131,7 @@ def inspect(db, key):
     failures = []
     checks = () if not physical or not references else (
         scan_cases(db, key), scan_card_updates(db), scan_versions(db),
-        scan_permits(db), scan_certificates(db, key),
+        scan_permits(db), scan_certificates(db, key), scan_conflicts(db),
     )
     for section in checks:
         for check, identifier in section:

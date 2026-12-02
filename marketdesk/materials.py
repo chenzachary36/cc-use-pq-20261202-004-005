@@ -132,14 +132,31 @@ def reopen(db, who, now, data):
 
 def progress(db, row, include_material=False):
     result = []
+    blocked = {
+        item["category"] for item in db.execute(
+            """SELECT DISTINCT category FROM conflicts c WHERE case_id=? AND (
+                   state IN ('open','disputed')
+                   OR (state='confirmed' AND NOT EXISTS (
+                       SELECT 1 FROM findings f WHERE f.case_id=c.case_id AND f.category=c.category
+                         AND f.reviewer<>c.reviewer AND f.decided>=c.resolved)))""",
+            (row["code"],),
+        )
+    }
     for kind in expected_categories(row):
         item = current(db, row["code"], kind)
         if item is None:
             result.append({"category": kind, "status": "missing"})
             continue
         finding = latest_finding(db, row["code"], kind, item["revision"])
+        pending = finding is not None and db.execute(
+            "SELECT 1 FROM finding_reviews WHERE finding=? AND state='pending' LIMIT 1", (finding["seq"],)
+        ).fetchone()
+        if pending or (kind in blocked and (finding is None or finding["result"] == "verified")):
+            status = "conflicting"
+        else:
+            status = finding["result"] if finding else "pending"
         entry = {"category": kind, "revision": item["revision"], "deposited": item["deposited"],
-                 "status": finding["result"] if finding else "pending"}
+                 "status": status}
         if include_material:
             entry["digest"] = item["digest"]
             if finding:

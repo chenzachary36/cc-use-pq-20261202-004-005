@@ -6,6 +6,58 @@ import sqlite3
 
 from .contracts import Refusal
 
+SCHEMA_VERSION = 2
+
+CONFLICT_TABLES = """
+CREATE TABLE conflicts(
+    code TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES cases(code),
+    category TEXT NOT NULL,
+    reviewer TEXT NOT NULL REFERENCES people(code),
+    reporter TEXT NOT NULL REFERENCES people(code),
+    reason TEXT NOT NULL CHECK(reason IN
+        ('close_relationship','financial_interest','prior_involvement','other_regulated')),
+    state TEXT NOT NULL CHECK(state IN ('open','confirmed','declined','disputed')),
+    signing_order TEXT NOT NULL CHECK(signing_order IN ('signed_before_review','review_before_signing')),
+    created INTEGER NOT NULL,
+    resolved INTEGER,
+    decision TEXT CHECK(decision IN ('confirmed','declined')),
+    replacement TEXT REFERENCES permissions(code)
+);
+CREATE UNIQUE INDEX conflict_scope ON conflicts(case_id,category,reviewer)
+    WHERE state IN ('open','confirmed','disputed');
+CREATE INDEX conflict_case ON conflicts(case_id,state,code);
+CREATE INDEX conflict_reviewer ON conflicts(reviewer,state,code);
+CREATE TABLE conflict_votes(
+    conflict TEXT NOT NULL REFERENCES conflicts(code),
+    role TEXT NOT NULL CHECK(role IN ('coordinator','auditor')),
+    actor TEXT NOT NULL REFERENCES people(code),
+    decision TEXT NOT NULL CHECK(decision IN ('confirmed','declined')),
+    decided INTEGER NOT NULL,
+    PRIMARY KEY(conflict,role)
+);
+CREATE TABLE finding_reviews(
+    finding INTEGER NOT NULL REFERENCES findings(seq),
+    conflict TEXT NOT NULL REFERENCES conflicts(code),
+    state TEXT NOT NULL CHECK(state IN ('pending','cleared','superseded')),
+    updated INTEGER NOT NULL,
+    PRIMARY KEY(finding,conflict)
+);
+CREATE INDEX finding_review_state ON finding_reviews(finding,state);
+CREATE TABLE certificate_reviews(
+    seq INTEGER PRIMARY KEY,
+    certificate TEXT NOT NULL REFERENCES certificates(code),
+    conflict TEXT NOT NULL REFERENCES conflicts(code),
+    state TEXT NOT NULL CHECK(state IN ('needs_check','checked')),
+    created INTEGER NOT NULL,
+    checked INTEGER,
+    checker TEXT REFERENCES people(code),
+    affected INTEGER,
+    UNIQUE(certificate,conflict)
+);
+CREATE INDEX certificate_review_open ON certificate_reviews(certificate,state);
+"""
+
 SCHEMA = """
 CREATE TABLE offices(
     code TEXT PRIMARY KEY,
@@ -199,20 +251,25 @@ class Store:
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 1:
+            if version == SCHEMA_VERSION:
                 db.commit()
                 return
-            if version != 0:
+            if version not in {0, 1}:
                 raise RuntimeError("无法识别数据库版本")
+            if version == 1:
+                db.executescript(CONFLICT_TABLES)
+                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                db.commit()
+                return
             statement = ""
-            for line in SCHEMA.splitlines(keepends=True):
+            for line in (SCHEMA + CONFLICT_TABLES).splitlines(keepends=True):
                 statement += line
                 if sqlite3.complete_statement(statement):
                     db.execute(statement)
                     statement = ""
             if statement.strip():
                 raise RuntimeError("数据库结构不完整")
-            db.execute("PRAGMA user_version = 1")
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.commit()
         finally:
             db.close()
@@ -221,7 +278,7 @@ class Store:
     def transaction(self, *, write=False):
         db = self.connect()
         try:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
                 raise RuntimeError("数据库尚未初始化")
             if not write:
                 db.execute("PRAGMA query_only = ON")

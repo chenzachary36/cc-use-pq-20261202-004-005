@@ -128,7 +128,7 @@ def options():
     claim.add_argument("request")
     claim.add_argument("card", type=Path)
     transfer = modes.add_parser("save-evidence", help="将签章核验文件写入独占路径")
-    transfer.add_argument("action", choices=("view-certificate", "export-audit"))
+    transfer.add_argument("action", choices=("view-certificate", "export-audit", "list-certificate-reviews"))
     transfer.add_argument("request")
     transfer.add_argument("document", type=Path)
     transfer.add_argument("output", type=Path)
@@ -197,8 +197,11 @@ def terminal(args):
         if args.action == "view-certificate":
             fields(result, ("payload", "signature", "status"))
             wire = {"payload": result["payload"], "signature": result["signature"]}
-        else:
+        elif args.action == "export-audit":
             fields(result, ("bundle", "signature"))
+            wire = result
+        else:
+            fields(result, ("items", "next_after"))
             wire = result
         path = files.write_document(args.output, wire)
         return {"action": args.action, "path": str(path)}

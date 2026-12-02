@@ -1,11 +1,12 @@
 """提供不含材料摘要的办件等待与核验到期清单。"""
 
 from . import materials, review
-from .contracts import ROLE_CATEGORY, choose, fields, forbidden, identifier, integer
+from .contracts import ROLE_CATEGORY, boolean, choose, fields, forbidden, identifier, integer
 
 TWENTY_FOUR_HOURS = 86_400
 TURNAROUND = 3 * TWENTY_FOUR_HOURS
-LABELS = {"awaiting_material", "awaiting_consent", "awaiting_check", "needs_correction", "ready_to_certify"}
+LABELS = {"awaiting_material", "awaiting_consent", "awaiting_check", "needs_correction",
+          "conflicting", "ready_to_certify"}
 
 
 def todo(db, row, now):
@@ -27,6 +28,8 @@ def todo(db, row, now):
             label = "verified"
         elif present["status"] == "needs_correction":
             label = "needs_correction"
+        elif present["status"] == "conflicting":
+            label = "conflicting"
         elif present["status"] == "missing":
             label = "awaiting_material"
         elif consent is None:
@@ -50,7 +53,6 @@ def queue(db, who, now, data):
     after = identifier(data["after"], "游标") if "after" in data else ""
     limit = integer(data.get("limit", 25), "页长", low=1, high=60)
     wanted = choose(data["status"], LABELS, "待办状态") if "status" in data else None
-    from .contracts import boolean
     overdue = boolean(data["overdue"]) if "overdue" in data else False
     rows = db.execute(
         """SELECT * FROM cases WHERE office=? AND state='collecting' AND code>?
